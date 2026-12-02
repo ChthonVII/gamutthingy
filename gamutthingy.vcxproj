@@ -149,6 +149,7 @@
     <ClCompile Include="src\jzazbz.cpp" />
     <ClCompile Include="src\matrix.cpp" />
     <ClCompile Include="src\nes.cpp" />
+    <ClCompile Include="src\oklab.cpp" />
     <ClCompile Include="src\plane.cpp" />
     <ClCompile Include="src\vec2.cpp" />
     <ClCompile Include="src\vec3.cpp" />
@@ -162,6 +163,7 @@
     <ClInclude Include="src\jzazbz.h" />
     <ClInclude Include="src\matrix.h" />
     <ClInclude Include="src\nes.h" />
+    <ClInclude Include="src\oklab.h" />
     <ClInclude Include="src\plane.h" />
     <ClInclude Include="src\vec2.h" />
     <ClInclude Include="src\vec3.h" />
