@@ -822,7 +822,7 @@ const double demodulatorinfo[22][2][3] = {
     // CXA1870S (US mode)
     // Used in Sony Trinitron ~1996
     {
-        {105, 252, 0}, // angles (degrees)
+        {112, 252, 0}, // angles (degrees)
         {0.8, 0.3, 1.0} // gains
     },
     
