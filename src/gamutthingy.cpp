@@ -4260,8 +4260,261 @@ int main(int argc, const char **argv){
         return RETURN_SUCCESS;
 
     }
+    else if (lutgen){
+        int result = ERROR_PNG_FAIL;
+        png_image image;
 
-    // if we didn't just return, we are in file mode or LUT mode
+        /* Only the image structure version number needs to be set. */
+        memset(&image, 0, sizeof image);
+        image.version = PNG_IMAGE_VERSION;
+
+        // we also need dimensions if we're generating a LUT
+        image.width = lutsize * lutsize;
+        image.height = lutsize;
+
+        // check for lutgen first to short-circuit reading from file that isn't there
+        png_bytep buffer;
+
+        /* Change this to try different formats!  If you set a colormap format
+        * then you must also supply a colormap below.
+        */
+        image.format = PNG_FORMAT_RGBA;
+
+        size_t buffsize = lutsize * lutsize * lutsize * 4;
+
+        buffer = (png_bytep) malloc(buffsize);  //c++ wants an explict cast
+
+        if (buffer != NULL){
+            // ------------------------------------------------------------------------------------------------------------------------------------------
+            // Begin actual color conversion code
+
+            // zero the memos
+            memset(&memos, 0, 256 * 256 * 256 * sizeof(memo));
+
+            if (verbosity >= VERBOSITY_MINIMAL){
+                printf("Doing gamut conversion on LUT and saving result to %s...\n", outputfilename);
+            }
+
+            // we need to know our ceiling for LUTMODE_POSTGAMMA_UNLIMITED
+            lpguscale = 1.0;
+            lpguscalereciprocal = 1.0;
+            if ((lutmode == LUTMODE_POSTGAMMA_UNLIMITED) && sourcegamut.attachedCRT){
+                // we need to temporarily set the CRT to super black mode
+                bool oldsuperblackmode = sourcegamut.attachedCRT->superblacks;
+                sourcegamut.attachedCRT->superblacks = true;
+                // if we're clamping, then we can compute the ceiling
+                if (crtdoclamphigh){
+                    if (crtclamphigh > 1.0){
+                        lpguscale = crtclamphigh;
+                        if (crtgammaknob != 1.0){
+                            lpguscale = pow(lpguscale, crtgammaknob);
+                        }
+                        lpguscale = sourcegamut.attachedCRT->tolinear1886appx1(lpguscale);
+                    }
+                }
+                // otherwise we must guess and check to find the max output value.
+                else {
+                    double lpgumax = 0.0;
+                    // iterate over the primary and secondary colors
+                    for (int guessr=0; guessr<=1; guessr++){
+                        for (int guessg=0; guessg<=1; guessg++){
+                            for (int guessb=0; guessb<=1; guessb++){
+                                if (guessr + guessg + guessb == 0){
+                                    continue; // skip black
+                                }
+                                vec3 guess = vec3(double(guessr), double(guessg), double(guessb));
+                                vec3 guessresult = sourcegamut.attachedCRT->CRTEmulateGammaSpaceRGBtoLinearRGB(guess);
+                                if (guessresult.x > lpgumax){
+                                    lpgumax = guessresult.x;
+                                }
+                                if (guessresult.y > lpgumax){
+                                    lpgumax = guessresult.y;
+                                }
+                                if (guessresult.z > lpgumax){
+                                    lpgumax = guessresult.z;
+                                }
+                            }
+                        }
+                    }
+                    lpguscale = lpgumax;
+                }
+                //printf("lpguscale is %f!\n", lpguscale);
+                // since there's no way to interpolate white from its neighbors,
+                // we need to make sure that white gets its own entry in the LUT
+                // so we'll increase the scale to hit a good factor to make that happen
+                // we want the reciprocal to be a concise rational number
+                if (lpguscale > 1.0){
+                    bool happy = false;
+                    for (int divisor = lutsize - 1; divisor > 0; divisor--){
+                        // keep trying until we hit a bigger factor than what we have
+                        double scalefactor = ((double)lutsize) / ((double)divisor);
+                        if (scalefactor < lpguscale){
+                            continue;
+                        }
+                        // compute greatest common factor
+                        int gcf = std::gcd(lutsize, divisor);
+                        // at least 2?
+                        if (gcf < 2){
+                            continue;
+                        }
+                        happy = true;
+                        lpguscale = scalefactor;
+                        lpguscalereciprocal = ((double)divisor) / ((double)lutsize);
+                        //printf("lpguscale increased to %f!\n", lpguscale);
+                        break;
+                    }
+                    if (!happy){
+                        printf("WARNING: Could not find a good scaling factor to ensure white has its own entry in the LUT.\n");
+                    }
+                }
+                // set the CRT superblack setting back to what it was
+                sourcegamut.attachedCRT->superblacks = oldsuperblackmode;
+            }
+
+            int width = image.width;
+            int height = image.height;
+            int thready = 0;
+            int prettyprintcounter = 0;
+
+            // launch threads!
+            std::thread thread0(threadDoStuff, 0, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, buffer, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
+            std::thread thread1(threadDoStuff, 1, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, buffer, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
+            std::thread thread2(threadDoStuff, 2, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, buffer, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
+            std::thread thread3(threadDoStuff, 3, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, buffer, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
+            std::thread thread4(threadDoStuff, 4, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, buffer, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
+            std::thread thread5(threadDoStuff, 5, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, buffer, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
+            std::thread thread6(threadDoStuff, 6, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, buffer, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
+            std::thread thread7(threadDoStuff, 7, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, buffer, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
+
+            thread0.join();
+            thread1.join();
+            thread2.join();
+            thread3.join();
+            thread4.join();
+            thread5.join();
+            thread6.join();
+            thread7.join();
+
+            if ((verbosity >= VERBOSITY_MINIMAL) && (verbosity < VERBOSITY_HIGH)){
+                printf("100%%\n");
+            }
+
+            // End actual color conversion code
+            // ------------------------------------------------------------------------------------------------------------------------------------------
+
+
+            if (png_image_write_to_file(&image, outputfilename, 0/*convert_to_8bit*/, buffer, 0/*row_stride*/, NULL/*colormap*/)){
+                result = RETURN_SUCCESS;
+                printf("done.\n");
+            }
+
+            else {
+                fprintf(stderr, "gamutthingy: write %s: %s\n", outputfilename, image.message);
+                result = ERROR_PNG_WRITE_FAIL;
+            }
+
+
+            free(buffer);
+            buffer = NULL;
+        }
+
+        else {
+            fprintf(stderr, "gamutthingy: out of memory: %lu bytes\n", (unsigned long)PNG_IMAGE_SIZE(image));
+            result = ERROR_PNG_MEM_FAIL;
+
+            /* This is the only place where a 'free' is required; libpng does
+                * the cleanup on error and success, but in this case we couldn't
+                * complete the read because of running out of memory and so libpng
+                * has not got to the point where it can do cleanup.
+                */
+            png_image_free(&image);
+        }
+
+        // if we're still here, maybe write the parameters file for retroarch CCC shaders
+        if (retroarchwritetext && (result == RETURN_SUCCESS) && sourcegamut.attachedCRT){
+            printf("Writing text file for retroarch CC shaders parameters to %s...", retroarchtextfilename);
+            std::ofstream ratxtfile;
+            ratxtfile.open(retroarchtextfilename, std::ios::out);
+            if (!ratxtfile.is_open()){
+                printf("Unable to open %s for writing.\n", retroarchtextfilename);
+                return ERROR_PNG_OPEN_FAIL;
+            }
+            ratxtfile << "# Paste this at the bottom of a template file of Chthon's Color Correction shaders.\n";
+            switch (lutmode){
+                case LUTMODE_NORMAL:
+                    ratxtfile << "# Use a LUTtype1 or LUTtype1fast template.\n";
+                    break;
+                case LUTMODE_POSTCC:
+                    ratxtfile << "# Use a LUTtype2 template.\n";
+                    break;
+                case LUTMODE_POSTGAMMA:
+                    ratxtfile << "# Use a LUTtype3 template.\n";
+                    break;
+                case LUTMODE_POSTGAMMA_UNLIMITED:
+                    ratxtfile << "# Use a LUTtype4 template.\n";
+                    break;
+                default:
+                    ratxtfile << "# Somthing is very wrong.\n";
+                    break;
+            };
+            ratxtfile << "# Paste " << outputfilename << " into the \"luts\" subdirectory of Chthon's Color Correction shaders.\n";
+            ratxtfile << "# LUT generation command: gamutthingy";
+            for (int i=1; i<argc; i++){
+                ratxtfile << " " << argv[i];
+            }
+            ratxtfile << "\n\n\n";
+            ratxtfile << "SamplerLUT = \"luts/" << outputfilename << "\"\n\n";
+
+            ratxtfile << std::setprecision(16);
+
+            ratxtfile << "crtBlackLevel = \"" << crtblacklevel << "\"\n";
+            ratxtfile << "crtWhiteLevel = \"" << crtwhitelevel << "\"\n";
+            ratxtfile << "crtConstantB = \"" << sourcegamut.attachedCRT->CRT_EOTF_b << "\"\n";
+            ratxtfile << "crtConstantK = \"" << sourcegamut.attachedCRT->CRT_EOTF_k << "\"\n";
+            ratxtfile << "crtConstantS = \"" << sourcegamut.attachedCRT->CRT_EOTF_s << "\"\n";
+            ratxtfile << "crtGammaKnob = \"" << crtgammaknob << "\"\n\n";
+
+            if (lutmode == LUTMODE_NORMAL){
+                ratxtfile << "# For a LUTtype1fast template, you may omit everything below this point.\n\n";
+            }
+
+            ratxtfile << "crtLUT4scale = \"" << lpguscalereciprocal << "\"\n";
+            ratxtfile << "crtLUT4renorm = \"" << (((lutmode == LUTMODE_POSTGAMMA_UNLIMITED) && !crtsuperblacks) ? "1.0" : "0.0") << "\"\n\n";
+
+            ratxtfile << "crtMatrixRR = \"" << sourcegamut.attachedCRT->overallMatrix[0][0] << "\"\n";
+            ratxtfile << "crtMatrixRG = \"" << sourcegamut.attachedCRT->overallMatrix[0][1] << "\"\n";
+            ratxtfile << "crtMatrixRB = \"" << sourcegamut.attachedCRT->overallMatrix[0][2] << "\"\n";
+            ratxtfile << "crtMatrixGR = \"" << sourcegamut.attachedCRT->overallMatrix[1][0] << "\"\n";
+            ratxtfile << "crtMatrixGG = \"" << sourcegamut.attachedCRT->overallMatrix[1][1] << "\"\n";
+            ratxtfile << "crtMatrixGB = \"" << sourcegamut.attachedCRT->overallMatrix[1][2] << "\"\n";
+            ratxtfile << "crtMatrixBR = \"" << sourcegamut.attachedCRT->overallMatrix[2][0] << "\"\n";
+            ratxtfile << "crtMatrixBG = \"" << sourcegamut.attachedCRT->overallMatrix[2][1] << "\"\n";
+            ratxtfile << "crtMatrixBB = \"" << sourcegamut.attachedCRT->overallMatrix[2][2] << "\"\n\n";
+
+            ratxtfile << "crtBlackCrush = \"" << (crtblackpedestalcrush ? "1.0" : "0.0") << "\"\n";
+            ratxtfile << "crtBlackCrushAmount = \"" << crtblackpedestalcrushamount << "\"\n";
+            if ((lutmode == LUTMODE_POSTGAMMA_UNLIMITED) && !crtsuperblacks){
+                ratxtfile << "# crtSuperBlackEnable is forced to true for LUTtype4.\n";
+            }
+            ratxtfile << "crtSuperBlackEnable = \"" << ((crtsuperblacks || (lutmode == LUTMODE_POSTGAMMA_UNLIMITED)) ? "1.0" : "0.0") << "\"\n\n";
+
+            if(sourcegamut.attachedCRT->zerolightclampenable){
+                ratxtfile << "# crtLowClamp is set at zero light emission.\n";
+            }
+            ratxtfile << "crtLowClamp = \"" << sourcegamut.attachedCRT->rgbclamplowlevel << "\"\n";
+            ratxtfile << "crtHighClampEnable = \"" << (crtdoclamphigh ? "1.0" : "0.0") << "\"\n";
+            ratxtfile << "crtHighClamp = \"" << crtclamphigh << "\"\n";
+
+            ratxtfile.flush();
+            ratxtfile.close();
+            printf(" done.\n");
+        }
+
+
+        return result;
+    } // end if lutgen
+
+    // if we didn't just return, we are in file mode
 
     int result = ERROR_PNG_FAIL;
     png_image image;
@@ -4270,14 +4523,7 @@ int main(int argc, const char **argv){
     memset(&image, 0, sizeof image);
     image.version = PNG_IMAGE_VERSION;
 
-    // we also need dimensions if we're generating a LUT
-    if (lutgen){
-        image.width = lutsize * lutsize;
-        image.height = lutsize;
-    }
-
-    // check for lutgen first to short-circuit reading from file that isn't there
-    if (lutgen || png_image_begin_read_from_file(&image, inputfilename)){
+    if (png_image_begin_read_from_file(&image, inputfilename)){
         png_bytep buffer;
 
         /* Change this to try different formats!  If you set a colormap format
@@ -4285,18 +4531,13 @@ int main(int argc, const char **argv){
         */
         image.format = PNG_FORMAT_RGBA;
 
-        size_t buffsize;
-        if (lutgen){
-            buffsize = lutsize * lutsize * lutsize * 4;
-        }
-        else {
-            buffsize = PNG_IMAGE_SIZE(image);
-        }
+        size_t buffsize = PNG_IMAGE_SIZE(image);
+
         buffer = (png_bytep) malloc(buffsize);  //c++ wants an explict cast
 
         if (buffer != NULL){
             // check for lutgen first to short-circuit reading from file that isn't there
-            if (lutgen || png_image_finish_read(&image, NULL/*background*/, buffer, 0/*row_stride*/, NULL/*colormap for PNG_FORMAT_FLAG_COLORMAP */)){
+            if (png_image_finish_read(&image, NULL/*background*/, buffer, 0/*row_stride*/, NULL/*colormap for PNG_FORMAT_FLAG_COLORMAP */)){
                 
                 // ------------------------------------------------------------------------------------------------------------------------------------------
                 // Begin actual color conversion code
@@ -4305,89 +4546,12 @@ int main(int argc, const char **argv){
                 memset(&memos, 0, 256 * 256 * 256 * sizeof(memo));
                 
                 if (verbosity >= VERBOSITY_MINIMAL){
-                    if (lutgen){
-                        printf("Doing gamut conversion on LUT and saving result to %s...\n", outputfilename);
-                    }
-                    else {
-                        printf("Doing gamut conversion on %s and saving result to %s...\n", inputfilename, outputfilename);
-                    }
+                    printf("Doing gamut conversion on %s and saving result to %s...\n", inputfilename, outputfilename);
                 }
                 
                 // we need to know our ceiling for LUTMODE_POSTGAMMA_UNLIMITED
                 lpguscale = 1.0;
                 lpguscalereciprocal = 1.0;
-                if (lutgen && (lutmode == LUTMODE_POSTGAMMA_UNLIMITED) && sourcegamut.attachedCRT){
-                    // we need to temporarily set the CRT to super black mode
-                    bool oldsuperblackmode = sourcegamut.attachedCRT->superblacks;
-                    sourcegamut.attachedCRT->superblacks = true;
-                    // if we're clamping, then we can compute the ceiling
-                    if (crtdoclamphigh){
-                        if (crtclamphigh > 1.0){
-                            lpguscale = crtclamphigh;
-                            if (crtgammaknob != 1.0){
-                                lpguscale = pow(lpguscale, crtgammaknob);
-                            }
-                            lpguscale = sourcegamut.attachedCRT->tolinear1886appx1(lpguscale);
-                        }
-                    }
-                    // otherwise we must guess and check to find the max output value.
-                    else {
-                        double lpgumax = 0.0;
-                        // iterate over the primary and secondary colors
-                        for (int guessr=0; guessr<=1; guessr++){
-                            for (int guessg=0; guessg<=1; guessg++){
-                                for (int guessb=0; guessb<=1; guessb++){
-                                    if (guessr + guessg + guessb == 0){
-                                        continue; // skip black
-                                    }
-                                    vec3 guess = vec3(double(guessr), double(guessg), double(guessb));
-                                    vec3 guessresult = sourcegamut.attachedCRT->CRTEmulateGammaSpaceRGBtoLinearRGB(guess);
-                                    if (guessresult.x > lpgumax){
-                                        lpgumax = guessresult.x;
-                                    }
-                                    if (guessresult.y > lpgumax){
-                                        lpgumax = guessresult.y;
-                                    }
-                                    if (guessresult.z > lpgumax){
-                                        lpgumax = guessresult.z;
-                                    }
-                                }
-                            }
-                        }
-                        lpguscale = lpgumax;
-                    }
-                    //printf("lpguscale is %f!\n", lpguscale);
-                    // since there's no way to interpolate white from its neighbors,
-                    // we need to make sure that white gets its own entry in the LUT
-                    // so we'll increase the scale to hit a good factor to make that happen
-                    // we want the reciprocal to be a concise rational number
-                    if (lpguscale > 1.0){
-                        bool happy = false;
-                        for (int divisor = lutsize - 1; divisor > 0; divisor--){
-                            // keep trying until we hit a bigger factor than what we have
-                            double scalefactor = ((double)lutsize) / ((double)divisor);
-                            if (scalefactor < lpguscale){
-                                continue;
-                            }
-                            // compute greatest common factor
-                            int gcf = std::gcd(lutsize, divisor);
-                            // at least 2?
-                            if (gcf < 2){
-                                continue;
-                            }
-                            happy = true;
-                            lpguscale = scalefactor;
-                            lpguscalereciprocal = ((double)divisor) / ((double)lutsize);
-                            //printf("lpguscale increased to %f!\n", lpguscale);
-                            break;
-                        }
-                        if (!happy){
-                            printf("WARNING: Could not find a good scaling factor to ensure white has its own entry in the LUT.\n");
-                        }
-                    }
-                    // set the CRT superblack setting back to what it was
-                    sourcegamut.attachedCRT->superblacks = oldsuperblackmode;
-                }
 
                 int width = image.width;
                 int height = image.height;
@@ -4412,139 +4576,7 @@ int main(int argc, const char **argv){
                 thread5.join();
                 thread6.join();
                 thread7.join();
-#if 0
-                // iterate over every pixel
-                //int width = image.width;
-                //int height = image.height;
-                for (int y=0; y<height; y++){
-                    if (verbosity >= VERBOSITY_HIGH){
-                        printf("\trow %i of %i...\n", y+1, height);
-                    }
-                    else if (verbosity >= VERBOSITY_MINIMAL){
-                        if (y == 0){
-                            printf("0%%... ");
-                            fflush(stdout);
-                        }
-                        else if ((y < height -1) && ((((y+1)*20)/height) > ((y*20)/height))){
-                            printf("%i%%... ", ((y+1)*100)/height);
-                            if (((y+1)*100)/height == 50){
-                                printf("\n");
-                            }
-                            fflush(stdout);
-                        }
-                    }
-                    for (int x=0; x<width; x++){
-                        
-                        // read bytes from buffer (unless doing LUT)
 
-                        png_byte redin = 0;
-                        png_byte greenin = 0;
-                        png_byte bluein = 0;
-                        if (!lutgen){
-                            redin = buffer[ ((y * width) + x) * 4];
-                            greenin = buffer[ (((y * width) + x) * 4) + 1 ];
-                            bluein = buffer[ (((y * width) + x) * 4) + 2 ];
-                        }
-
-                        vec3 outcolor;
-                        
-                        // if we've already processed the same input color, just recall the memo
-                        if (!lutgen && memos[redin][greenin][bluein].known){
-                            outcolor = memos[redin][greenin][bluein].data;
-                        }
-                        else {
-                        
-                            double redvalue;
-                            double greenvalue;
-                            double bluevalue;
-
-                            if (lutgen){
-                                // In this one place ONLY, use a "left of bin" DAC so that interpolation will be easier
-                                // (When stored values are derived from the floor of each bin, relative distance between indices is proportional to relative distance between stored values)
-                                redvalue = (double)(x % lutsize) / ((double)(lutsize - 1));
-                                greenvalue = (double)y / ((double)(lutsize - 1));
-                                bluevalue = (double)(x / lutsize) / ((double)(lutsize - 1));
-
-                                // In this place ONLY, don't use this DAC
-                                //redvalue = BetterDAC(x % lutsize, lutsize);
-                                //greenvalue = BetterDAC(y, lutsize);
-                                //bluevalue = BetterDAC(x / lutsize, lutsize); // integer math implicitly floors x/ lutsize
-
-                                // expanded intermediate LUT uses range specified by crt clamping parameters
-                                if (lutmode == LUTMODE_POSTCC){
-                                    double scaleby = crtclamphigh - crtclamplow;
-                                    redvalue = (redvalue * scaleby) + crtclamplow;
-                                    greenvalue = (greenvalue * scaleby) + crtclamplow;
-                                    bluevalue = (bluevalue * scaleby) + crtclamplow;
-                                }
-                                // LUTMODE_POSTGAMMA_UNLIMITED ranges from zero light to maximum output value
-                                else if (lutmode == LUTMODE_POSTGAMMA_UNLIMITED){
-                                    redvalue *= lpguscale;
-                                    greenvalue *= lpguscale;
-                                    bluevalue *= lpguscale;
-                                    if (!crtsuperblacks){
-                                        // crush the superblacks we added earlier so that the LUT indices include the superblack range, but they map to outputs without the super blacks
-                                        redvalue = sourcegamut.attachedCRT->UnSuperBlack(redvalue);
-                                        greenvalue = sourcegamut.attachedCRT->UnSuperBlack(greenvalue);
-                                        bluevalue = sourcegamut.attachedCRT->UnSuperBlack(bluevalue);
-                                    }
-                                }
-                            }
-                            else {
-                                // convert to double
-                                redvalue = BetterDAC(redin, 256);
-                                greenvalue = BetterDAC(greenin, 256);
-                                bluevalue = BetterDAC(bluein, 256);
-                                // don't touch alpha value
-                            }
-
-                            vec3 inputcolor = vec3(redvalue, greenvalue, bluevalue);
-                            
-                            outcolor = processcolorwrapper(inputcolor, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, sourcegamut, destgamut, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, lutmode, false, hdrsdrmaxnits, backwardsmode, inversesearchvisitlist0);
-
-                            // blank the out-of-bounds stuff for sanity checking extended intermediate LUTSs
-                            /*
-                            if ((redvalue < 0.0) || (greenvalue < 0.0) || (bluevalue < 0.0) || (redvalue > 1.0) || (greenvalue > 1.0) || (bluevalue > 1.0)){
-                                outcolor = vec3(1.0, 1.0, 1.0);
-                            }
-                            */
-
-                            // memoize the result of the conversion so we don't need to do it again for this input color
-                            if (!lutgen){
-                                memos[redin][greenin][bluein].known = true;
-                                memos[redin][greenin][bluein].data = outcolor;
-                            }
-                        }
-
-                        png_byte redout, greenout, blueout;
-                        
-                        // dither and back to RGB8 if enabled
-                        if (dither){
-                            // use inverse x coord for red and inverse y coord for blue to decouple dither patterns across channels
-                            // see https://blog.kaetemi.be/2015/04/01/practical-bayer-dithering/
-                            redout = quasirandomdither(outcolor.x, width - x - 1, y);
-                            greenout = quasirandomdither(outcolor.y, x, y);
-                            blueout = quasirandomdither(outcolor.z, x, height - y - 1);
-                        }
-                        // otherwise just back to RGB 8
-                        else {
-                            redout = toRGB8nodither(outcolor.x);
-                            greenout = toRGB8nodither(outcolor.y);
-                            blueout = toRGB8nodither(outcolor.z);
-                        }
-                        
-                        // save back to buffer
-                        buffer[ ((y * width) + x) * 4] = redout;
-                        buffer[ (((y * width) + x) * 4) + 1 ] = greenout;
-                        buffer[ (((y * width) + x) * 4) + 2 ] = blueout;
-                        // we need to set opacity data id generating a LUT; if reading an image, leave it unchanged
-                        if (lutgen){
-                            buffer[ (((y * width) + x) * 4) + 3 ] = 255;
-                        }
-                                                
-                    }
-                }
-#endif
                 if ((verbosity >= VERBOSITY_MINIMAL) && (verbosity < VERBOSITY_HIGH)){
                     printf("100%%\n");
                 }
@@ -4591,87 +4623,6 @@ int main(int argc, const char **argv){
         fprintf(stderr, "gamutthingy: %s: %s\n", inputfilename, image.message);
         result = ERROR_PNG_OPEN_FAIL;
     }
-
-    // if we're still here, maybe write the parameters file for retroarch CCC shaders
-    if (lutgen && retroarchwritetext && (result == RETURN_SUCCESS) && sourcegamut.attachedCRT){
-        printf("Writing text file for retroarch CC shaders parameters to %s...", retroarchtextfilename);
-        std::ofstream ratxtfile;
-        ratxtfile.open(retroarchtextfilename, std::ios::out);
-        if (!ratxtfile.is_open()){
-            printf("Unable to open %s for writing.\n", retroarchtextfilename);
-            return ERROR_PNG_OPEN_FAIL;
-        }
-        ratxtfile << "# Paste this at the bottom of a template file of Chthon's Color Correction shaders.\n";
-        switch (lutmode){
-            case LUTMODE_NORMAL:
-                ratxtfile << "# Use a LUTtype1 or LUTtype1fast template.\n";
-                break;
-            case LUTMODE_POSTCC:
-                ratxtfile << "# Use a LUTtype2 template.\n";
-                break;
-            case LUTMODE_POSTGAMMA:
-                ratxtfile << "# Use a LUTtype3 template.\n";
-                break;
-            case LUTMODE_POSTGAMMA_UNLIMITED:
-                ratxtfile << "# Use a LUTtype4 template.\n";
-                break;
-            default:
-                ratxtfile << "# Somthing is very wrong.\n";
-                break;
-        };
-        ratxtfile << "# Paste " << outputfilename << " into the \"luts\" subdirectory of Chthon's Color Correction shaders.\n";
-        ratxtfile << "# LUT generation command: gamutthingy";
-        for (int i=1; i<argc; i++){
-            ratxtfile << " " << argv[i];
-        }
-        ratxtfile << "\n\n\n";
-        ratxtfile << "SamplerLUT = \"luts/" << outputfilename << "\"\n\n";
-
-        ratxtfile << std::setprecision(16);
-
-        ratxtfile << "crtBlackLevel = \"" << crtblacklevel << "\"\n";
-        ratxtfile << "crtWhiteLevel = \"" << crtwhitelevel << "\"\n";
-        ratxtfile << "crtConstantB = \"" << sourcegamut.attachedCRT->CRT_EOTF_b << "\"\n";
-        ratxtfile << "crtConstantK = \"" << sourcegamut.attachedCRT->CRT_EOTF_k << "\"\n";
-        ratxtfile << "crtConstantS = \"" << sourcegamut.attachedCRT->CRT_EOTF_s << "\"\n";
-        ratxtfile << "crtGammaKnob = \"" << crtgammaknob << "\"\n\n";
-
-        if (lutmode == LUTMODE_NORMAL){
-            ratxtfile << "# For a LUTtype1fast template, you may omit everything below this point.\n\n";
-        }
-
-        ratxtfile << "crtLUT4scale = \"" << lpguscalereciprocal << "\"\n";
-        ratxtfile << "crtLUT4renorm = \"" << (((lutmode == LUTMODE_POSTGAMMA_UNLIMITED) && !crtsuperblacks) ? "1.0" : "0.0") << "\"\n\n";
-
-        ratxtfile << "crtMatrixRR = \"" << sourcegamut.attachedCRT->overallMatrix[0][0] << "\"\n";
-        ratxtfile << "crtMatrixRG = \"" << sourcegamut.attachedCRT->overallMatrix[0][1] << "\"\n";
-        ratxtfile << "crtMatrixRB = \"" << sourcegamut.attachedCRT->overallMatrix[0][2] << "\"\n";
-        ratxtfile << "crtMatrixGR = \"" << sourcegamut.attachedCRT->overallMatrix[1][0] << "\"\n";
-        ratxtfile << "crtMatrixGG = \"" << sourcegamut.attachedCRT->overallMatrix[1][1] << "\"\n";
-        ratxtfile << "crtMatrixGB = \"" << sourcegamut.attachedCRT->overallMatrix[1][2] << "\"\n";
-        ratxtfile << "crtMatrixBR = \"" << sourcegamut.attachedCRT->overallMatrix[2][0] << "\"\n";
-        ratxtfile << "crtMatrixBG = \"" << sourcegamut.attachedCRT->overallMatrix[2][1] << "\"\n";
-        ratxtfile << "crtMatrixBB = \"" << sourcegamut.attachedCRT->overallMatrix[2][2] << "\"\n\n";
-
-        ratxtfile << "crtBlackCrush = \"" << (crtblackpedestalcrush ? "1.0" : "0.0") << "\"\n";
-        ratxtfile << "crtBlackCrushAmount = \"" << crtblackpedestalcrushamount << "\"\n";
-        if ((lutmode == LUTMODE_POSTGAMMA_UNLIMITED) && !crtsuperblacks){
-            ratxtfile << "# crtSuperBlackEnable is forced to true for LUTtype4.\n";
-        }
-        ratxtfile << "crtSuperBlackEnable = \"" << ((crtsuperblacks || (lutmode == LUTMODE_POSTGAMMA_UNLIMITED)) ? "1.0" : "0.0") << "\"\n\n";
-
-        if(sourcegamut.attachedCRT->zerolightclampenable){
-            ratxtfile << "# crtLowClamp is set at zero light emission.\n";
-        }
-        ratxtfile << "crtLowClamp = \"" << sourcegamut.attachedCRT->rgbclamplowlevel << "\"\n";
-        ratxtfile << "crtHighClampEnable = \"" << (crtdoclamphigh ? "1.0" : "0.0") << "\"\n";
-        ratxtfile << "crtHighClamp = \"" << crtclamphigh << "\"\n";
-
-        ratxtfile.flush();
-        ratxtfile.close();
-        printf(" done.\n");
-    }
-   
 
    return result;
 }
