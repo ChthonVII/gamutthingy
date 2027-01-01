@@ -1120,6 +1120,8 @@ int main(int argc, const char **argv){
     int lutmode = LUTMODE_NORMAL;
     int lutsize = 128;
     int lutformat = LUTFORMAT_PNGRECT;
+    char* luttitlestring;
+    bool luttitleset = false;
     double lpguscale = 1.0; // needs to be a function-wide variable so we can print it later
     double lpguscalereciprocal = 1.0; // needs to be a function-wide variable so we can print it later
     bool nesmode = false;
@@ -1249,7 +1251,7 @@ int main(int argc, const char **argv){
         }
     };
 
-    const stringparam params_string[8] = {
+    const stringparam params_string[9] = {
         {
             "--infile",             //std::string paramstring; // parameter's text
             "Input Filename",       //std::string prettyname; // name for pretty printing
@@ -1297,6 +1299,12 @@ int main(int argc, const char **argv){
             "Retroarch CCC Shader Parameter Text Output Filename",       //std::string prettyname; // name for pretty printing
             &retroarchtextfilename,         //char** vartobind;    // pointer to variable whose value to set
             &retroarchwritetext              //bool* flagtobind; // pointer to flag to set when this variable is set
+        },
+        {
+            "--luttitle",             //std::string paramstring; // parameter's text
+            "Adobe .cube LUT title",       //std::string prettyname; // name for pretty printing
+            &luttitlestring,         //char** vartobind;    // pointer to variable whose value to set
+            &luttitleset              //bool* flagtobind; // pointer to flag to set when this variable is set
         },
 
     };
@@ -3017,7 +3025,7 @@ int main(int argc, const char **argv){
                 lutformat = LUTFORMAT_PNGRECT;
             }
             else if (ceil(stride) != stride){
-                printf("\nWARNING: Cannout use square LUT because the square root of %i is not a whole number. Changing to rectagular LUT.\n", lutsize, lutsize);
+                printf("\nWARNING: Cannout use square LUT because the square root of %i is not a whole number. Changing to rectagular LUT.\n", lutsize);
                 lutformat = LUTFORMAT_PNGRECT;
             }
         }
@@ -4433,6 +4441,48 @@ int main(int argc, const char **argv){
 
         // End actual color conversion code
         // ------------------------------------------------------------------------------------------------------------------------------------------
+
+        // if we're doing a text output for the LUT, do that here, before we get to png stuff
+        if (lutformat == LUTFORMAT_TXTCUBE){
+            std::ofstream cubetxtfile;
+            cubetxtfile.open(outputfilename, std::ios::out);
+            if (!cubetxtfile.is_open()){
+                printf("Unable to open %s for writing.\n", outputfilename);
+                return ERROR_PNG_OPEN_FAIL;
+            }
+            if (luttitleset){
+                cubetxtfile << "TITLE \"" << luttitlestring << "\"\n";
+            }
+            else {
+                cubetxtfile << "TITLE \"gamutthingy LUT\"\n";
+            }
+            cubetxtfile << "# LUT generation command: gamutthingy";
+            for (int i=1; i<argc; i++){
+                cubetxtfile << " " << argv[i];
+            }
+            cubetxtfile << "\n";
+            cubetxtfile << "DOMAIN_MIN 0 0 0\n";
+            cubetxtfile << "DOMAIN_MAX 1 1 1\n";
+            cubetxtfile << "LUT_3D_SIZE " << lutsize << "\n";
+            cubetxtfile.setf(std::ios::fixed);
+            cubetxtfile.precision(10);
+            for (int blueindex=0; blueindex < lutsize; blueindex++){
+                for (int greenindex=0; greenindex < lutsize; greenindex++){
+                    for (int redindex=0; redindex < lutsize; redindex++){
+                        vec3 outcolor = lutoutput[redindex][greenindex][blueindex];
+                        // .cube spec says numbers must be representable as 32-bit float
+                        // cast to float to make sure
+                        float rvalue = (float)outcolor.x;
+                        float gvalue = (float)outcolor.y;
+                        float bvalue = (float)outcolor.z;
+                        cubetxtfile << rvalue << " " << gvalue << " " << bvalue << "\n";
+                    }
+                }
+            }
+            cubetxtfile.flush();
+            cubetxtfile.close();
+            return RETURN_SUCCESS;
+        }
 
         int result = ERROR_PNG_FAIL;
 
