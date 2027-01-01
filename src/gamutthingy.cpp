@@ -3017,7 +3017,7 @@ int main(int argc, const char **argv){
                 lutformat = LUTFORMAT_PNGRECT;
             }
             else if (ceil(stride) != stride){
-                printf("\nWARNING: Cannout use square LUT because %i does not dvide evenly into the square root of %i^3. Changing to rectagular LUT.\n", lutsize, lutsize);
+                printf("\nWARNING: Cannout use square LUT because the square root of %i is not a whole number. Changing to rectagular LUT.\n", lutsize, lutsize);
                 lutformat = LUTFORMAT_PNGRECT;
             }
         }
