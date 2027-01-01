@@ -62,10 +62,11 @@
 #define GAMMA_SRGB 1
 #define GAMMA_REC2084 2
 #define GAMMA_POWER 3
-#define GAMMA_GBA 4
-#define GAMMA_GBA_SP001 5
-#define GAMMA_GBA_SP101 6
-#define GAMMA_GBA_MICRO 7
+#define GAMMA_SMPTEC_170M 4
+#define GAMMA_GBA 5
+#define GAMMA_GBA_SP001 6
+#define GAMMA_GBA_SP101 7
+#define GAMMA_GBA_MICRO 8
 
 extern const vec3 D65;
 

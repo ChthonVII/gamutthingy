@@ -69,6 +69,11 @@ vec3 dogammafunction(vec3 input, int direction, int function, double maxnits, do
                 output.y = togamma(input.y);
                 output.z = togamma(input.z);
                 break;
+            case GAMMA_SMPTEC_170M:
+                output.x = SMPTEC170Mtogamma(input.x);
+                output.y = SMPTEC170Mtogamma(input.y);
+                output.z = SMPTEC170Mtogamma(input.z);
+                break;
             case GAMMA_REC2084:
                 output.x = rec2084togamma(input.x, maxnits);
                 output.y = rec2084togamma(input.y, maxnits);
@@ -109,6 +114,11 @@ vec3 dogammafunction(vec3 input, int direction, int function, double maxnits, do
                 output.x = tolinear(input.x);
                 output.y = tolinear(input.y);
                 output.z = tolinear(input.z);
+                break;
+            case GAMMA_SMPTEC_170M:
+                output.x = SMPTEC170Mtolinear(input.x);
+                output.y = SMPTEC170Mtolinear(input.y);
+                output.z = SMPTEC170Mtolinear(input.z);
                 break;
             case GAMMA_REC2084:
                 output.x = rec2084tolinear(input.x, maxnits);
@@ -158,6 +168,20 @@ double tolinear(double input){
         return clampdouble(input / 12.92);
     }
     return clampdouble(pow((input + 0.055) / 1.055, 2.4));
+}
+
+// SMPTEC 170M gamma functions (used for BT601 and BT709 video)
+double SMPTEC170Mtogamma(double input){
+    if (input < 0.018){
+        return clampdouble(input * 4.5);
+    }
+    return clampdouble((1.099 * pow(input, 0.45)) - 0.099);
+}
+double SMPTEC170Mtolinear(double input){
+    if (input < 0.081){
+        return clampdouble(input / 4.5);
+    }
+    return clampdouble(pow((input + 0.099) / 1.099, (1.0/0.45)));
 }
 
 // rec2084 gamma functions

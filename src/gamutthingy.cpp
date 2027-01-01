@@ -1603,7 +1603,7 @@ int main(int argc, const char **argv){
         },
     };
 
-    const paramvalue gammatypelist[8] = {
+    const paramvalue gammatypelist[9] = {
         {
             "linear",
             GAMMA_LINEAR
@@ -1611,6 +1611,10 @@ int main(int argc, const char **argv){
         {
             "srgb",
             GAMMA_SRGB
+        },
+        {
+            "170M",
+            GAMMA_SMPTEC_170M
         },
         {
             "rec2084",

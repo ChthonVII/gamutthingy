@@ -23,6 +23,10 @@ vec3 dogammafunction(vec3 input, int direction, int function, double maxnits, do
 double togamma(double input);
 double tolinear(double input);
 
+// SMPTEC 170M gamma functions (used for BT601 and BT709 video)
+double SMPTEC170Mtogamma(double input);
+double SMPTEC170Mtolinear(double input);
+
 // rec2084 gamma functions
 double rec2084togamma(double input, double maxnits);
 double rec2084tolinear(double input, double maxnits);
