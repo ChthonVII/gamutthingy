@@ -30,6 +30,10 @@ void printhelp(){
     return;
 }
 
+// we'll save lut output to here so we can manipulate it later
+// this has to be global because it's too big for the stack
+vec3 lutoutput[256][256][256];
+
 typedef struct memo{
     bool known;
     vec3 data;
@@ -803,12 +807,13 @@ void loopGuts(int threadno, int width, int height, int x, int y, bool lutgen, pn
 
     // save back to buffer
     //buffermtx.lock(); // in theory we don't need this because each index is only accessed one time by one thread
-    buffer[ ((y * width) + x) * 4] = redout;
-    buffer[ (((y * width) + x) * 4) + 1 ] = greenout;
-    buffer[ (((y * width) + x) * 4) + 2 ] = blueout;
-    // we need to set opacity data id generating a LUT; if reading an image, leave it unchanged
     if (lutgen){
-        buffer[ (((y * width) + x) * 4) + 3 ] = 255;
+        lutoutput[x % lutsize][y][x / lutsize] = outcolor;
+    }
+    else {
+        buffer[ ((y * width) + x) * 4] = redout;
+        buffer[ (((y * width) + x) * 4) + 1 ] = greenout;
+        buffer[ (((y * width) + x) * 4) + 2 ] = blueout;
     }
     //buffermtx.unlock();
     return;
@@ -1114,6 +1119,7 @@ int main(int argc, const char **argv){
     bool lutgen = false;
     int lutmode = LUTMODE_NORMAL;
     int lutsize = 128;
+    int lutformat = LUTFORMAT_PNGRECT;
     double lpguscale = 1.0; // needs to be a function-wide variable so we can print it later
     double lpguscalereciprocal = 1.0; // needs to be a function-wide variable so we can print it later
     bool nesmode = false;
@@ -1923,7 +1929,22 @@ int main(int argc, const char **argv){
         }
     };
 
-    const selectparam params_select[43] = {
+    const paramvalue lutformatlist[3] = {
+        {
+            "pngrect",
+            LUTFORMAT_PNGRECT
+        },
+        {
+            "pngsquare",
+            LUTFORMAT_PNGSQUARE
+        },
+        {
+            "txtcube",
+            LUTFORMAT_TXTCUBE
+        }
+    };
+
+    const selectparam params_select[44] = {
         {
             "--source-primaries",            //std::string paramstring; // parameter's text
             "Source Primaries",             //std::string prettyname; // name for pretty printing
@@ -2224,6 +2245,13 @@ int main(int argc, const char **argv){
             &uniformcolorspace,          //int* vartobind; // pointer to variable whose value to set
             uniformcolorspacelist,                  // const paramvalue* valuetable; // pointer to table of possible values
             sizeof(uniformcolorspacelist)/sizeof(uniformcolorspacelist[0])  //int tablesize; // number of items in the table
+        },
+        {
+            "--lutformat",            //std::string paramstring; // parameter's text
+            "LUT format to use",             //std::string prettyname; // name for pretty printing
+            &lutformat,          //int* vartobind; // pointer to variable whose value to set
+            lutformatlist,                  // const paramvalue* valuetable; // pointer to table of possible values
+            sizeof(lutformatlist)/sizeof(lutformatlist[0])  //int tablesize; // number of items in the table
         },
     };
 
@@ -2977,6 +3005,22 @@ int main(int argc, const char **argv){
         else if (lutsize > 128){
             printf("\nWARNING: LUT size is %i. Some programs, e.g. retroarch, cannot handle extra-large LUTs.\n", lutsize);
         }
+        else if (lutsize > 256){
+            printf("\nWARNING: LUT size is limtied to 256. Using 256 instead.\n");
+            lutsize = 256;
+        }
+        if (lutformat == LUTFORMAT_PNGSQUARE){
+            double edge = sqrt(lutsize * lutsize * lutsize);
+            double stride = edge / (double)lutsize;
+            if (ceil(edge) != edge){
+                printf("\nWARNING: Cannout use square LUT because the square root of %i^3 is not a whole number. Changing to rectagular LUT.\n", lutsize);
+                lutformat = LUTFORMAT_PNGRECT;
+            }
+            else if (ceil(stride) != stride){
+                printf("\nWARNING: Cannout use square LUT because %i does not dvide evenly into the square root of %i^3. Changing to rectagular LUT.\n", lutsize, lutsize);
+                lutformat = LUTFORMAT_PNGRECT;
+            }
+        }
         if (infileset){
             printf("\nIgnoring input file because lutgen is true.\n");
             infileset = false;
@@ -3279,6 +3323,18 @@ int main(int argc, const char **argv){
                 }
                 else if (lutmode == LUTMODE_POSTGAMMA){
                     printf("LUT type: Post-Gamma LUT\n");
+                }
+                else {
+                    printf("Error!\n");
+                }
+                if (lutformat == LUTFORMAT_PNGRECT){
+                    printf("LUT format: Rectangular PNG\n");
+                }
+                else if (lutformat == LUTFORMAT_PNGSQUARE){
+                    printf("LUT format: Square PNG\n");
+                }
+                if (lutformat == LUTFORMAT_TXTCUBE){
+                    printf("LUT format: Adobe .cube (text)\n");
                 }
                 else {
                     printf("Error!\n");
@@ -4261,7 +4317,125 @@ int main(int argc, const char **argv){
 
     }
     else if (lutgen){
+    // ------------------------------------------------------------------------------------------------------------------------------------------
+        // Begin actual color conversion code
+
+        // zero the memos
+        memset(&memos, 0, 256 * 256 * 256 * sizeof(memo));
+
+        if (verbosity >= VERBOSITY_MINIMAL){
+            printf("Doing gamut conversion on LUT and saving result to %s...\n", outputfilename);
+        }
+
+        // we need to know our ceiling for LUTMODE_POSTGAMMA_UNLIMITED
+        lpguscale = 1.0;
+        lpguscalereciprocal = 1.0;
+        if ((lutmode == LUTMODE_POSTGAMMA_UNLIMITED) && sourcegamut.attachedCRT){
+            // we need to temporarily set the CRT to super black mode
+            bool oldsuperblackmode = sourcegamut.attachedCRT->superblacks;
+            sourcegamut.attachedCRT->superblacks = true;
+            // if we're clamping, then we can compute the ceiling
+            if (crtdoclamphigh){
+                if (crtclamphigh > 1.0){
+                    lpguscale = crtclamphigh;
+                    if (crtgammaknob != 1.0){
+                        lpguscale = pow(lpguscale, crtgammaknob);
+                    }
+                    lpguscale = sourcegamut.attachedCRT->tolinear1886appx1(lpguscale);
+                }
+            }
+            // otherwise we must guess and check to find the max output value.
+            else {
+                double lpgumax = 0.0;
+                // iterate over the primary and secondary colors
+                for (int guessr=0; guessr<=1; guessr++){
+                    for (int guessg=0; guessg<=1; guessg++){
+                        for (int guessb=0; guessb<=1; guessb++){
+                            if (guessr + guessg + guessb == 0){
+                                continue; // skip black
+                            }
+                            vec3 guess = vec3(double(guessr), double(guessg), double(guessb));
+                            vec3 guessresult = sourcegamut.attachedCRT->CRTEmulateGammaSpaceRGBtoLinearRGB(guess);
+                            if (guessresult.x > lpgumax){
+                                lpgumax = guessresult.x;
+                            }
+                            if (guessresult.y > lpgumax){
+                                lpgumax = guessresult.y;
+                            }
+                            if (guessresult.z > lpgumax){
+                                lpgumax = guessresult.z;
+                            }
+                        }
+                    }
+                }
+                lpguscale = lpgumax;
+            }
+            //printf("lpguscale is %f!\n", lpguscale);
+            // since there's no way to interpolate white from its neighbors,
+            // we need to make sure that white gets its own entry in the LUT
+            // so we'll increase the scale to hit a good factor to make that happen
+            // we want the reciprocal to be a concise rational number
+            if (lpguscale > 1.0){
+                bool happy = false;
+                for (int divisor = lutsize - 1; divisor > 0; divisor--){
+                    // keep trying until we hit a bigger factor than what we have
+                    double scalefactor = ((double)lutsize) / ((double)divisor);
+                    if (scalefactor < lpguscale){
+                        continue;
+                    }
+                    // compute greatest common factor
+                    int gcf = std::gcd(lutsize, divisor);
+                    // at least 2?
+                    if (gcf < 2){
+                        continue;
+                    }
+                    happy = true;
+                    lpguscale = scalefactor;
+                    lpguscalereciprocal = ((double)divisor) / ((double)lutsize);
+                    //printf("lpguscale increased to %f!\n", lpguscale);
+                    break;
+                }
+                if (!happy){
+                    printf("WARNING: Could not find a good scaling factor to ensure white has its own entry in the LUT.\n");
+                }
+            }
+            // set the CRT superblack setting back to what it was
+            sourcegamut.attachedCRT->superblacks = oldsuperblackmode;
+        }
+
+        int width = lutsize * lutsize;
+        int height = lutsize;
+        int thready = 0;
+        int prettyprintcounter = 0;
+
+        // launch threads!
+        std::thread thread0(threadDoStuff, 0, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, nullptr, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
+        std::thread thread1(threadDoStuff, 1, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, nullptr, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
+        std::thread thread2(threadDoStuff, 2, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, nullptr, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
+        std::thread thread3(threadDoStuff, 3, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, nullptr, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
+        std::thread thread4(threadDoStuff, 4, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, nullptr, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
+        std::thread thread5(threadDoStuff, 5, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, nullptr, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
+        std::thread thread6(threadDoStuff, 6, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, nullptr, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
+        std::thread thread7(threadDoStuff, 7, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, nullptr, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
+
+        thread0.join();
+        thread1.join();
+        thread2.join();
+        thread3.join();
+        thread4.join();
+        thread5.join();
+        thread6.join();
+        thread7.join();
+
+        if ((verbosity >= VERBOSITY_MINIMAL) && (verbosity < VERBOSITY_HIGH)){
+            printf("100%%\n");
+        }
+
+        // End actual color conversion code
+        // ------------------------------------------------------------------------------------------------------------------------------------------
+
         int result = ERROR_PNG_FAIL;
+
         png_image image;
 
         /* Only the image structure version number needs to be set. */
@@ -4269,8 +4443,21 @@ int main(int argc, const char **argv){
         image.version = PNG_IMAGE_VERSION;
 
         // we also need dimensions if we're generating a LUT
-        image.width = lutsize * lutsize;
-        image.height = lutsize;
+        if (lutformat == LUTFORMAT_PNGRECT){
+            image.width = lutsize * lutsize;
+            image.height = lutsize;
+        }
+        else if (lutformat == LUTFORMAT_PNGSQUARE){
+            int edge = (int)sqrt(lutsize * lutsize * lutsize);
+            //printf("edge is %i\n", edge);
+            image.width = edge;
+            image.height = edge;
+        }
+        else {
+            // should be unreachable, but do something.
+            image.width = lutsize * lutsize;
+            image.height = lutsize;
+        }
 
         // check for lutgen first to short-circuit reading from file that isn't there
         png_bytep buffer;
@@ -4285,123 +4472,41 @@ int main(int argc, const char **argv){
         buffer = (png_bytep) malloc(buffsize);  //c++ wants an explict cast
 
         if (buffer != NULL){
-            // ------------------------------------------------------------------------------------------------------------------------------------------
-            // Begin actual color conversion code
 
-            // zero the memos
-            memset(&memos, 0, 256 * 256 * 256 * sizeof(memo));
-
-            if (verbosity >= VERBOSITY_MINIMAL){
-                printf("Doing gamut conversion on LUT and saving result to %s...\n", outputfilename);
-            }
-
-            // we need to know our ceiling for LUTMODE_POSTGAMMA_UNLIMITED
-            lpguscale = 1.0;
-            lpguscalereciprocal = 1.0;
-            if ((lutmode == LUTMODE_POSTGAMMA_UNLIMITED) && sourcegamut.attachedCRT){
-                // we need to temporarily set the CRT to super black mode
-                bool oldsuperblackmode = sourcegamut.attachedCRT->superblacks;
-                sourcegamut.attachedCRT->superblacks = true;
-                // if we're clamping, then we can compute the ceiling
-                if (crtdoclamphigh){
-                    if (crtclamphigh > 1.0){
-                        lpguscale = crtclamphigh;
-                        if (crtgammaknob != 1.0){
-                            lpguscale = pow(lpguscale, crtgammaknob);
-                        }
-                        lpguscale = sourcegamut.attachedCRT->tolinear1886appx1(lpguscale);
+            // copy the data to the image
+            for (unsigned int xpos=0; xpos<image.width; xpos++){
+                for (unsigned int ypos=0; ypos<image.height; ypos++){
+                    unsigned int xindex;
+                    unsigned int yindex;
+                    unsigned int zindex;
+                    // rectangle LUT
+                    if (lutformat == LUTFORMAT_PNGRECT){
+                        xindex = xpos % lutsize;
+                        yindex = ypos;
+                        zindex = xpos / lutsize;
                     }
+                    else if (lutformat == LUTFORMAT_PNGSQUARE){
+                        xindex = xpos % lutsize;
+                        yindex = ypos % lutsize;
+                        zindex = ((image.width/lutsize)*(ypos / lutsize)) + (xpos / lutsize);
+                        //printf("indcies are: (%i, %i) = %i, %i, %i\n", xpos, ypos, xindex, yindex, zindex);
+                    }
+                    else {
+                        // should be unreachable, but do something.
+                        xindex = xpos % lutsize;
+                        yindex = ypos;
+                        zindex = xpos / lutsize;
+                    }
+                    vec3 outcolor = lutoutput[xindex][yindex][zindex];
+                    png_byte redout = toRGB8nodither(outcolor.x);
+                    png_byte greenout = toRGB8nodither(outcolor.y);
+                    png_byte blueout = toRGB8nodither(outcolor.z);
+                    buffer[ ((ypos * image.width) + xpos) * 4] = redout;
+                    buffer[ (((ypos * image.width) + xpos) * 4) + 1 ] = greenout;
+                    buffer[ (((ypos * image.width) + xpos) * 4) + 2 ] = blueout;
+                    buffer[ (((ypos * image.width) + xpos) * 4) + 3 ] = 255; //alpha
                 }
-                // otherwise we must guess and check to find the max output value.
-                else {
-                    double lpgumax = 0.0;
-                    // iterate over the primary and secondary colors
-                    for (int guessr=0; guessr<=1; guessr++){
-                        for (int guessg=0; guessg<=1; guessg++){
-                            for (int guessb=0; guessb<=1; guessb++){
-                                if (guessr + guessg + guessb == 0){
-                                    continue; // skip black
-                                }
-                                vec3 guess = vec3(double(guessr), double(guessg), double(guessb));
-                                vec3 guessresult = sourcegamut.attachedCRT->CRTEmulateGammaSpaceRGBtoLinearRGB(guess);
-                                if (guessresult.x > lpgumax){
-                                    lpgumax = guessresult.x;
-                                }
-                                if (guessresult.y > lpgumax){
-                                    lpgumax = guessresult.y;
-                                }
-                                if (guessresult.z > lpgumax){
-                                    lpgumax = guessresult.z;
-                                }
-                            }
-                        }
-                    }
-                    lpguscale = lpgumax;
-                }
-                //printf("lpguscale is %f!\n", lpguscale);
-                // since there's no way to interpolate white from its neighbors,
-                // we need to make sure that white gets its own entry in the LUT
-                // so we'll increase the scale to hit a good factor to make that happen
-                // we want the reciprocal to be a concise rational number
-                if (lpguscale > 1.0){
-                    bool happy = false;
-                    for (int divisor = lutsize - 1; divisor > 0; divisor--){
-                        // keep trying until we hit a bigger factor than what we have
-                        double scalefactor = ((double)lutsize) / ((double)divisor);
-                        if (scalefactor < lpguscale){
-                            continue;
-                        }
-                        // compute greatest common factor
-                        int gcf = std::gcd(lutsize, divisor);
-                        // at least 2?
-                        if (gcf < 2){
-                            continue;
-                        }
-                        happy = true;
-                        lpguscale = scalefactor;
-                        lpguscalereciprocal = ((double)divisor) / ((double)lutsize);
-                        //printf("lpguscale increased to %f!\n", lpguscale);
-                        break;
-                    }
-                    if (!happy){
-                        printf("WARNING: Could not find a good scaling factor to ensure white has its own entry in the LUT.\n");
-                    }
-                }
-                // set the CRT superblack setting back to what it was
-                sourcegamut.attachedCRT->superblacks = oldsuperblackmode;
             }
-
-            int width = image.width;
-            int height = image.height;
-            int thready = 0;
-            int prettyprintcounter = 0;
-
-            // launch threads!
-            std::thread thread0(threadDoStuff, 0, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, buffer, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
-            std::thread thread1(threadDoStuff, 1, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, buffer, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
-            std::thread thread2(threadDoStuff, 2, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, buffer, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
-            std::thread thread3(threadDoStuff, 3, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, buffer, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
-            std::thread thread4(threadDoStuff, 4, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, buffer, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
-            std::thread thread5(threadDoStuff, 5, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, buffer, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
-            std::thread thread6(threadDoStuff, 6, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, buffer, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
-            std::thread thread7(threadDoStuff, 7, maxthreads, &prettyprintcounter, &sourcegamut, &destgamut, width, height, &thready, verbosity, lutgen, buffer, lutsize, lutmode, crtclamplow, crtclamphigh, lpguscale, crtsuperblacks, dither, gammamodein, gammapowin, gammamodeout, gammapowout, mapmode, cccfunctiontype, cccfloor, cccceiling, cccexp, remapfactor, remaplimit, softkneemode, kneefactor, mapdirection, safezonetype, spiralcarisma, hdrsdrmaxnits, backwardsmode);
-
-            thread0.join();
-            thread1.join();
-            thread2.join();
-            thread3.join();
-            thread4.join();
-            thread5.join();
-            thread6.join();
-            thread7.join();
-
-            if ((verbosity >= VERBOSITY_MINIMAL) && (verbosity < VERBOSITY_HIGH)){
-                printf("100%%\n");
-            }
-
-            // End actual color conversion code
-            // ------------------------------------------------------------------------------------------------------------------------------------------
-
 
             if (png_image_write_to_file(&image, outputfilename, 0/*convert_to_8bit*/, buffer, 0/*row_stride*/, NULL/*colormap*/)){
                 result = RETURN_SUCCESS;
