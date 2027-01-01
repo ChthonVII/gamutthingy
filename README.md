@@ -308,7 +308,7 @@ Five general modes of operation:
 - To compute hardcoded colors for things like FFNX hext files and mark.dat in FFNx's NTSC-J mode use `--color` to convert a single color.
 - If a LUT uses gamma-space R'G'B' input, then the program using the LUT must perform linearization (and, in the case of CRTs, sometimes color correction circuit simulation) in order to compute correct weights for interpolating between the 8 nearest lookup values.
 - When generating a LUT, you may wish to use sRGB output gamma so that more bandwidth is dedicated to darker colors. (Dark blue, in particular, tends to develop artifacts if starved of bandwidth.) However, if you do so, then the program using the LUT must linearize the lookup values before interpolating between them.
-- Unfortunately, Retroarch does not support 256x256x256 LUTs. 128x128x128 works though.
+- Retroarch only supports 256x256x256 LUTs if they are square (`--lutformat pngsquare`). The largest rectangular LUT usable with Retroarch is 128x128x128.
 
 #### Implementation Details:
 

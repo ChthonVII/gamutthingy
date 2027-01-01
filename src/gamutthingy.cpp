@@ -3014,8 +3014,8 @@ int main(int argc, const char **argv){
             lutsize = 2;
             printf("\nWARNING: LUT size cannot be less than 2. Changing to 2.\n");
         }
-        else if (lutsize > 128){
-            printf("\nWARNING: LUT size is %i. Some programs, e.g. retroarch, cannot handle extra-large LUTs.\n", lutsize);
+        else if ((lutsize > 128) && (lutformat == LUTFORMAT_PNGRECT)){
+            printf("\nWARNING: LUT size is %i. Some programs, e.g. retroarch, cannot handle extra-large rectangular LUTs.\n", lutsize);
         }
         else if (lutsize > 256){
             printf("\nWARNING: LUT size is limtied to 256. Using 256 instead.\n");
